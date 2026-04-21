@@ -1,0 +1,425 @@
+﻿using System;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows;
+using Microsoft.Win32;
+using BatteryDiagnostics.Services;
+using BatteryDiagnostics.Utils;
+using System.Threading;
+
+namespace BatteryDiagnostics.ViewModels
+{
+    public sealed class MainViewModel : INotifyPropertyChanged
+    {
+        private SerialTelemetryReader? _reader;
+        private CancellationTokenSource? _cts;
+        private double _voltage;
+        private double _current;
+        private int _pwm;
+        private string _mode = "-";
+        private double? _rint;
+        private string _status = "Disconnected";
+        private string _portName = "COM3";
+        private string _commandText = "STEP 800 5";
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+
+        public ObservableCollection<MeasurementRow> Results { get; } = new();
+        public ObservableCollection<string> RawLines { get; } = new();
+
+        public ObservableCollection<CommandTemplate> CommandTemplates { get; } = new();
+        private CommandTemplate? _selectedTemplate;
+        public CommandTemplate? SelectedTemplate
+        {
+            get => _selectedTemplate;
+            set { _selectedTemplate = value; OnPropertyChanged(); }
+        }
+
+        public string PortName
+        {
+            get => _portName;
+            set { _portName = value; OnPropertyChanged(); }
+        }
+
+        public string CommandText
+        {
+            get => _commandText;
+            set { _commandText = value; OnPropertyChanged(); }
+        }
+
+        public string ModeText => $"Mode: {_mode}";
+        public string VoltageText => $"Voltage: {_voltage:0.000} V";
+        public string CurrentText => $"Current I: {_current:0.000} A";
+        public string PwmText => $"PWM: {_pwm}";
+        public string RintText => _rint is null ? "Rint: -" : $"Rint: {_rint:0.0000} Ω";
+
+        public string Status
+        {
+            get => _status;
+            private set { _status = value; OnPropertyChanged(); }
+        }
+
+        public RelayCommand ConnectCommand { get; }
+        public RelayCommand DisconnectCommand { get; }
+        public RelayCommand SendCommand { get; }
+        public RelayCommand StopCommand { get; }
+        public RelayCommand UseTemplateCommand { get; }
+        public RelayCommand CopyTemplateCommand { get; }
+        public RelayCommand ClearResultsCommand { get; }
+        public RelayCommand ClearLogCommand { get; }
+        public RelayCommand ExportCsvCommand { get; }
+        public RelayCommand ExportTxtCommand { get; }
+
+        public MainViewModel()
+        {
+            // templates
+            CommandTemplates.Add(new CommandTemplate(
+                "STEP 800 5 (load step)",
+                "STEP 800 5",
+                "Set target current 800 mA, wait 5 s, then output a STEP summary line."
+            ));
+            CommandTemplates.Add(new CommandTemplate(
+                "CAP 1000 4.15 0.05 2.5 (capacity)",
+                "CAP 1000 4.15 0.05 2.5",
+                "Constant current 1000 mA. Log on each voltage drop by 0.05 V from 4.15 V down to 2.5 V."
+            ));
+            CommandTemplates.Add(new CommandTemplate(
+                "PWM 40 (manual)",
+                "PWM 40",
+                "Manually set PWM (0..255). Useful for quick tests."
+            ));
+            CommandTemplates.Add(new CommandTemplate(
+                "STOP",
+                "STOP",
+                "Stop current measurement mode and turn load OFF (PWM=0)."
+            ));
+            SelectedTemplate = CommandTemplates[0];
+
+            ConnectCommand = new RelayCommand(Connect, () => _reader == null);
+            DisconnectCommand = new RelayCommand(Disconnect, () => _reader != null);
+            SendCommand = new RelayCommand(Send, () => _reader != null);
+            StopCommand = new RelayCommand(() => { CommandText = "STOP"; Send(); }, () => _reader != null);
+
+            UseTemplateCommand = new RelayCommand(UseTemplate, () => SelectedTemplate != null);
+            CopyTemplateCommand = new RelayCommand(CopyTemplate, () => SelectedTemplate != null);
+
+            ClearResultsCommand = new RelayCommand(() => Results.Clear());
+            ClearLogCommand = new RelayCommand(() => RawLines.Clear());
+            ExportCsvCommand = new RelayCommand(ExportCsv, () => Results.Count > 0);
+            ExportTxtCommand = new RelayCommand(ExportTxt, () => RawLines.Count > 0);
+        }
+
+        private void Connect()
+        {
+            try
+            {
+                _reader = new SerialTelemetryReader(PortName, 9600);
+                _reader.LineReceived += OnLineReceived;
+                _reader.Open();
+
+                _cts = new CancellationTokenSource();
+                _ = _reader.StartAsync(_cts.Token);   // <-- ВАЖЛИВО
+
+                Status = $"Connected to {PortName}";
+            }
+            catch (Exception ex)
+            {
+                Status = $"Connect error: {ex.Message}";
+                _reader?.Dispose();
+                _reader = null;
+                _cts = null;
+            }
+            finally
+            {
+                ConnectCommand.RaiseCanExecuteChanged();
+                DisconnectCommand.RaiseCanExecuteChanged();
+                SendCommand.RaiseCanExecuteChanged();
+                StopCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        private void Disconnect()
+        {
+            try
+            {
+                _cts?.Cancel();
+                _reader?.Dispose();
+            }
+            finally
+            {
+                _cts = null;
+                _reader = null;
+                Status = "Disconnected";
+
+                ConnectCommand.RaiseCanExecuteChanged();
+                DisconnectCommand.RaiseCanExecuteChanged();
+                SendCommand.RaiseCanExecuteChanged();
+                StopCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        private void Send()
+        {
+            if (_reader == null) return;
+
+            try
+            {
+                var cmd = CommandText?.Trim();
+                if (string.IsNullOrWhiteSpace(cmd)) return;
+
+                _reader.SendLine(cmd);
+
+                AppendRaw($"TX: {cmd}");
+                Status = $"Sent: {cmd}";
+            }
+            catch (Exception ex)
+            {
+                Status = $"Send error: {ex.Message}";
+            }
+        }
+
+        private void UseTemplate()
+        {
+            if (SelectedTemplate is null) return;
+            CommandText = SelectedTemplate.Template;
+        }
+
+        private void CopyTemplate()
+        {
+            if (SelectedTemplate is null) return;
+            try
+            {
+                
+                System.Windows.Clipboard.SetText(SelectedTemplate.Template);
+                Status = "Template copied to clipboard.";
+            }
+            catch
+            {
+                Status = "Clipboard copy failed.";
+            }
+        }
+
+        private void AppendRaw(string line)
+        {
+            // ring buffer
+            if (RawLines.Count >= 800)
+                RawLines.RemoveAt(0);
+
+            RawLines.Add($"{DateTime.Now:HH:mm:ss.fff}  {line}");
+            ExportTxtCommand.RaiseCanExecuteChanged();
+        }
+
+        private static bool TryParseDouble(string s, out double v)
+        {
+            s = s.Trim().Replace(',', '.');
+            return double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out v);
+        }
+
+        private static bool TryParseInt(string s, out int v)
+        {
+            s = s.Trim();
+            return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v);
+        }
+
+        private void OnLineReceived(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+
+            // log everything
+            Application.Current.Dispatcher.Invoke(() => AppendRaw(line));
+
+            // OK/ERR -> status
+            if (line.StartsWith("OK", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("ERR", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.Current.Dispatcher.Invoke(() => Status = line);
+                return;
+            }
+
+            // old format: V=3.95
+            if (line.StartsWith("V=", StringComparison.OrdinalIgnoreCase) && !line.Contains(';'))
+            {
+                var raw = line.Substring(2);
+                if (TryParseDouble(raw, out var vv))
+                {
+                    Application.Current.Dispatcher.Invoke(() =>
+                    {
+                        _voltage = vv;
+                        OnPropertyChanged(nameof(VoltageText));
+                    });
+                }
+                return;
+            }
+
+            // key=value;key=value
+            string? mode = null;
+            double? v = null;
+            double? i = null;
+            int? pwm = null;
+            double? rint = null;
+            long? tms = null;
+            double? it_mA = null;
+            double? th = null;
+
+            foreach (var part in line.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = part.Split('=', 2);
+                if (kv.Length != 2) continue;
+
+                var key = kv[0].Trim().ToUpperInvariant();
+                var val = kv[1].Trim();
+
+                switch (key)
+                {
+                    case "MODE":
+                        mode = val;
+                        break;
+                    case "V":
+                        if (TryParseDouble(val, out var vv)) v = vv;
+                        break;
+                    case "I":
+                        if (TryParseDouble(val, out var ii)) i = ii;
+                        break;
+                    case "PWM":
+                        if (TryParseInt(val, out var pp)) pwm = pp;
+                        break;
+                    case "RINT":
+                        if (val.Equals("NA", StringComparison.OrdinalIgnoreCase))
+                            rint = null;
+                        else if (TryParseDouble(val, out var rr)) rint = rr;
+                        break;
+                    case "T":
+                        if (long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tt))
+                            tms = tt;
+                        break;
+                    case "ITMA":
+                        if (TryParseDouble(val, out var itm)) it_mA = itm;
+                        break;
+                    case "TH":
+                        if (TryParseDouble(val, out var thv)) th = thv;
+                        break;
+                }
+            }
+
+            // update live fields
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                if (mode != null) { _mode = mode; OnPropertyChanged(nameof(ModeText)); }
+                if (v != null) { _voltage = v.Value; OnPropertyChanged(nameof(VoltageText)); }
+                if (i != null) { _current = i.Value; OnPropertyChanged(nameof(CurrentText)); }
+                if (pwm != null) { _pwm = pwm.Value; OnPropertyChanged(nameof(PwmText)); }
+
+                if (line.Contains("RINT=", StringComparison.OrdinalIgnoreCase))
+                {
+                    _rint = rint;
+                    OnPropertyChanged(nameof(RintText));
+                }
+            }); 
+
+            // Add to Results only if it is not LIVE (so it doesn't spam)
+            if (mode != null && !mode.Equals("LIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.Current.Dispatcher.Invoke(() =>
+                {
+                    if (Results.Count >= 5000) Results.RemoveAt(0);
+
+                    Results.Add(new MeasurementRow
+                    {
+                        HostTime = DateTime.Now,
+                        Mode = mode,
+                        Tms = tms,
+                        TargetmA = it_mA,
+                        VoltageV = v,
+                        CurrentA = i,
+                        Pwm = pwm,
+                        RintOhm = rint,
+                        ThresholdV = th,
+                        Raw = line
+                    });
+
+                    ExportCsvCommand.RaiseCanExecuteChanged();
+                });
+            }
+        }
+
+        private void ExportCsv()
+        {
+            var dlg = new SaveFileDialog
+            {
+                Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
+                FileName = $"battery_log_{DateTime.Now:yyyyMMdd_HHmmss}.csv"
+            };
+            if (dlg.ShowDialog() != true) return;
+
+            using var sw = new StreamWriter(dlg.FileName);
+            sw.WriteLine("HostTime,Mode,Tms,TargetmA,VoltageV,CurrentA,Pwm,RintOhm,ThresholdV,Raw");
+
+            foreach (var r in Results)
+            {
+                sw.WriteLine(
+                    $"{r.HostTime:O}," +
+                    $"{r.Mode}," +
+                    $"{r.Tms?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.TargetmA?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.VoltageV?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.CurrentA?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.Pwm?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.RintOhm?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"{r.ThresholdV?.ToString(CultureInfo.InvariantCulture)}," +
+                    $"\"{r.Raw.Replace("\"", "\"\"")}\""
+                );
+            }
+
+            Status = $"CSV exported: {dlg.FileName}";
+        }
+
+        private void ExportTxt()
+        {
+            var dlg = new SaveFileDialog
+            {
+                Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*",
+                FileName = $"battery_raw_{DateTime.Now:yyyyMMdd_HHmmss}.txt"
+            };
+            if (dlg.ShowDialog() != true) return;
+
+            File.WriteAllLines(dlg.FileName, RawLines);
+            Status = $"TXT exported: {dlg.FileName}";
+        }
+
+        private void OnPropertyChanged([CallerMemberName] string? name = null)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    public sealed class MeasurementRow
+    {
+        public DateTime HostTime { get; set; }
+        public string Mode { get; set; } = "-";
+        public long? Tms { get; set; }
+        public double? TargetmA { get; set; }
+        public double? VoltageV { get; set; }
+        public double? CurrentA { get; set; }
+        public int? Pwm { get; set; }
+        public double? RintOhm { get; set; }
+        public double? ThresholdV { get; set; }
+        public string Raw { get; set; } = "";
+    }
+
+    public sealed class CommandTemplate
+    {
+        public CommandTemplate(string title, string template, string description)
+        {
+            Title = title;
+            Template = template;
+            Description = description;
+        }
+
+        public string Title { get; }
+        public string Template { get; }
+        public string Description { get; }
+    }
+}

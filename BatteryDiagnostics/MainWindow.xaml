@@ -1,0 +1,125 @@
+﻿<Window x:Class="BatteryDiagnostics.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Battery Diagnostics" Height="650" Width="980">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- TOP PANEL -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock FontSize="22" FontWeight="SemiBold" Text="Battery Diagnostics" Margin="0,0,0,10"/>
+
+            <WrapPanel Margin="0,0,0,10" VerticalAlignment="Center">
+                <TextBlock Text="Port:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBox Width="120" Text="{Binding PortName, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Content="Connect" Margin="10,0,0,0" Command="{Binding ConnectCommand}" />
+                <Button Content="Disconnect" Margin="8,0,0,0" Command="{Binding DisconnectCommand}" />
+            </WrapPanel>
+
+            <!-- Command input -->
+            <WrapPanel Margin="0,0,0,10">
+                <TextBox Width="360" Text="{Binding CommandText, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Content="Send" Margin="10,0,0,0" Width="80" Command="{Binding SendCommand}" />
+                <Button Content="STOP" Margin="10,0,0,0" Width="80" Command="{Binding StopCommand}" />
+            </WrapPanel>
+
+            <!-- Command cheat sheet -->
+            <Expander Header="Command list (click to insert into input)" IsExpanded="True" Margin="0,0,0,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="380"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <ListBox Grid.Column="0"
+                             ItemsSource="{Binding CommandTemplates}"
+                             SelectedItem="{Binding SelectedTemplate}"
+                             DisplayMemberPath="Title"
+                             Height="120"/>
+
+                    <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                        <TextBlock Text="{Binding SelectedTemplate.Description}" TextWrapping="Wrap" Opacity="0.85" Margin="0,0,0,6"/>
+                        <TextBlock Text="Template:" FontWeight="SemiBold"/>
+                        <TextBox Text="{Binding SelectedTemplate.Template, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 TextWrapping="Wrap"
+                                 Height="52"/>  
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button Content="Use template" Width="110" Command="{Binding UseTemplateCommand}" />
+                            <Button Content="Copy template" Width="110" Margin="10,0,0,0" Command="{Binding CopyTemplateCommand}" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Grid>
+            </Expander>
+
+            <!-- Live values -->
+            <StackPanel Margin="0,0,0,6">
+                <TextBlock Text="{Binding ModeText}" FontSize="14" Opacity="0.85" Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding VoltageText}" FontSize="16" Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding CurrentText}" FontSize="16" Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding PwmText}" FontSize="14" Opacity="0.85" Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding RintText}" FontSize="14" Opacity="0.85" Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding Status}" Opacity="0.8" Margin="0,6,0,0"/>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- BOTTOM: HISTORY -->
+        <TabControl Grid.Row="1">
+            <TabItem Header="Results (structured)">
+                <Grid Margin="0,8,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
+                        <Button Content="Clear results" Command="{Binding ClearResultsCommand}" />
+                        <Button Content="Export CSV" Margin="10,0,0,0" Command="{Binding ExportCsvCommand}" />
+                    </WrapPanel>
+
+                    <DataGrid Grid.Row="1"
+                              ItemsSource="{Binding Results}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              CanUserAddRows="False">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="HostTime" Binding="{Binding HostTime}" Width="160"/>
+                            <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="90"/>
+                            <DataGridTextColumn Header="T(ms)" Binding="{Binding Tms}" Width="90"/>
+                            <DataGridTextColumn Header="IT(mA)" Binding="{Binding TargetmA}" Width="90"/>
+                            <DataGridTextColumn Header="V(V)" Binding="{Binding VoltageV}" Width="90"/>
+                            <DataGridTextColumn Header="I(A)" Binding="{Binding CurrentA}" Width="90"/>
+                            <DataGridTextColumn Header="PWM" Binding="{Binding Pwm}" Width="70"/>
+                            <DataGridTextColumn Header="Rint(Ω)" Binding="{Binding RintOhm}" Width="90"/>
+                            <DataGridTextColumn Header="TH(V)" Binding="{Binding ThresholdV}" Width="90"/>
+                            <DataGridTextColumn Header="Raw" Binding="{Binding Raw}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Raw log (all lines)">
+                <Grid Margin="0,8,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
+                        <Button Content="Clear log" Command="{Binding ClearLogCommand}" />
+                        <Button Content="Export TXT" Margin="10,0,0,0" Command="{Binding ExportTxtCommand}" />
+                    </WrapPanel>
+
+                    <ListBox x:Name="RawLogList"
+                             Grid.Row="1"
+                             ItemsSource="{Binding RawLines}"
+                             FontFamily="Consolas"
+                             FontSize="12"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>
