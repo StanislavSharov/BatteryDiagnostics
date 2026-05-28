@@ -1,5 +1,6 @@
 ﻿using System.Collections.Specialized;
 using System.Windows;
+using BatteryDiagnostics.ViewModels;
 
 namespace BatteryDiagnostics
 {
@@ -9,13 +10,22 @@ namespace BatteryDiagnostics
         {
             InitializeComponent();
 
-            DataContext = new BatteryDiagnostics.ViewModels.MainViewModel();
-            // авто-скрол для Raw log (ListBox)
+            DataContext = new MainViewModel();
+
             Loaded += (_, __) =>
             {
-                if (DataContext is BatteryDiagnostics.ViewModels.MainViewModel vm)
+                if (DataContext is MainViewModel vm)
                 {
                     vm.RawLines.CollectionChanged += RawLines_CollectionChanged;
+                }
+            };
+
+            Closing += (_, __) =>
+            {
+                if (DataContext is MainViewModel vm)
+                {
+                    vm.RawLines.CollectionChanged -= RawLines_CollectionChanged;
+                    vm.Shutdown();
                 }
             };
         }

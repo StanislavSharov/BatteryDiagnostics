@@ -1,15 +1,16 @@
-﻿using System;
+﻿using BatteryDiagnostics.Services;
+using BatteryDiagnostics.Utils;
+using Microsoft.Win32;
+using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.IO.Ports;
+using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Windows;
-using System.Windows;
-using Microsoft.Win32;
-using BatteryDiagnostics.Services;
-using BatteryDiagnostics.Utils;
 using System.Threading;
+using System.Windows;
 
 namespace BatteryDiagnostics.ViewModels
 {
@@ -23,7 +24,7 @@ namespace BatteryDiagnostics.ViewModels
         private string _mode = "-";
         private double? _rint;
         private string _status = "Disconnected";
-        private string _portName = "COM3";
+        private string _portName = "";
         private string _commandText = "STEP 800 5";
 
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -74,6 +75,12 @@ namespace BatteryDiagnostics.ViewModels
         public RelayCommand ClearLogCommand { get; }
         public RelayCommand ExportCsvCommand { get; }
         public RelayCommand ExportTxtCommand { get; }
+        public RelayCommand RefreshPortsCommand { get; }
+
+        public void Shutdown()
+        {
+            CleanupConnection(sendStop: true, setDisconnectedStatus: true);
+        }
 
         public MainViewModel()
         {
@@ -100,6 +107,9 @@ namespace BatteryDiagnostics.ViewModels
             ));
             SelectedTemplate = CommandTemplates[0];
 
+            RefreshPortsCommand = new RelayCommand(RefreshAvailablePorts, () => _reader == null);
+            RefreshAvailablePorts();
+
             ConnectCommand = new RelayCommand(Connect, () => _reader == null);
             DisconnectCommand = new RelayCommand(Disconnect, () => _reader != null);
             SendCommand = new RelayCommand(Send, () => _reader != null);
@@ -114,23 +124,91 @@ namespace BatteryDiagnostics.ViewModels
             ExportTxtCommand = new RelayCommand(ExportTxt, () => RawLines.Count > 0);
         }
 
+        private void RefreshAvailablePorts()
+        {
+            try
+            {
+                var ports = SerialPort
+                    .GetPortNames()
+                    .OrderBy(p => p)
+                    .ToArray();
+
+                if (ports.Length == 0)
+                {
+                    PortName = "";
+                    Status = "No COM ports found. Connect Arduino and try again.";
+                    return;
+                }
+
+                bool currentPortExists = ports.Any(
+                    p => string.Equals(p, PortName, StringComparison.OrdinalIgnoreCase)
+                );
+
+                if (string.IsNullOrWhiteSpace(PortName) || !currentPortExists)
+                {
+                    PortName = ports[0];
+                }
+
+                Status = $"Available ports: {string.Join(", ", ports)}. Selected: {PortName}";
+            }
+            catch (Exception ex)
+            {
+                Status = $"Port scan error: {ex.Message}";
+            }
+        }
         private void Connect()
         {
             try
             {
-                _reader = new SerialTelemetryReader(PortName, 9600);
+                var selectedPort = PortName?.Trim();
+
+                if (string.IsNullOrWhiteSpace(selectedPort))
+                {
+                    RefreshAvailablePorts();
+                    selectedPort = PortName?.Trim();
+                }
+
+                if (string.IsNullOrWhiteSpace(selectedPort))
+                {
+                    Status = "Connect error: no COM port selected.";
+                    return;
+                }
+
+                var availablePorts = SerialPort.GetPortNames();
+
+                bool portExists = availablePorts.Any(
+                    p => string.Equals(p, selectedPort, StringComparison.OrdinalIgnoreCase)
+                );
+
+                if (!portExists)
+                {
+                    Status = $"Connect error: port {selectedPort} was not found. Available: {string.Join(", ", availablePorts)}";
+                    return;
+                }
+
+                _reader = new SerialTelemetryReader(selectedPort, 9600);
                 _reader.LineReceived += OnLineReceived;
+                _reader.ErrorOccurred += OnReaderError;
+
                 _reader.Open();
 
                 _cts = new CancellationTokenSource();
-                _ = _reader.StartAsync(_cts.Token);   // <-- ВАЖЛИВО
+                _ = _reader.StartAsync(_cts.Token);
 
-                Status = $"Connected to {PortName}";
+                PortName = selectedPort;
+                Status = $"Connected to {selectedPort}";
             }
             catch (Exception ex)
             {
                 Status = $"Connect error: {ex.Message}";
-                _reader?.Dispose();
+
+                if (_reader != null)
+                {
+                    _reader.LineReceived -= OnLineReceived;
+                    _reader.ErrorOccurred -= OnReaderError;
+                    _reader.Dispose();
+                }
+
                 _reader = null;
                 _cts = null;
             }
@@ -140,26 +218,66 @@ namespace BatteryDiagnostics.ViewModels
                 DisconnectCommand.RaiseCanExecuteChanged();
                 SendCommand.RaiseCanExecuteChanged();
                 StopCommand.RaiseCanExecuteChanged();
+                RefreshPortsCommand.RaiseCanExecuteChanged();
             }
+        }
+
+        private void OnReaderError(Exception ex)
+        {
+            Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                Status = $"Serial connection error: {ex.Message}";
+                CleanupConnection(sendStop: false, setDisconnectedStatus: false);
+            }));
         }
 
         private void Disconnect()
         {
+            CleanupConnection(sendStop: true, setDisconnectedStatus: true);
+        }
+
+        private void CleanupConnection(bool sendStop, bool setDisconnectedStatus)
+        {
             try
             {
+                if (sendStop && _reader != null)
+                {
+                    try
+                    {
+                        _reader.SendLine("STOP");
+                        AppendRaw("TX: STOP");
+                        Thread.Sleep(100);
+                    }
+                    catch
+                    {
+                        // Ignore STOP errors during disconnect.
+                    }
+                }
+
                 _cts?.Cancel();
-                _reader?.Dispose();
+
+                if (_reader != null)
+                {
+                    _reader.LineReceived -= OnLineReceived;
+                    _reader.ErrorOccurred -= OnReaderError;
+                    _reader.Dispose();
+                }
             }
             finally
             {
                 _cts = null;
                 _reader = null;
-                Status = "Disconnected";
+
+                ResetLiveFields();
+
+                if (setDisconnectedStatus)
+                    Status = "Disconnected";
 
                 ConnectCommand.RaiseCanExecuteChanged();
                 DisconnectCommand.RaiseCanExecuteChanged();
                 SendCommand.RaiseCanExecuteChanged();
                 StopCommand.RaiseCanExecuteChanged();
+                RefreshPortsCommand.RaiseCanExecuteChanged();
             }
         }
 
@@ -214,6 +332,21 @@ namespace BatteryDiagnostics.ViewModels
             ExportTxtCommand.RaiseCanExecuteChanged();
         }
 
+        private void ResetLiveFields()
+        {
+            _mode = "-";
+            _voltage = 0;
+            _current = 0;
+            _pwm = 0;
+            _rint = null;
+
+            OnPropertyChanged(nameof(ModeText));
+            OnPropertyChanged(nameof(VoltageText));
+            OnPropertyChanged(nameof(CurrentText));
+            OnPropertyChanged(nameof(PwmText));
+            OnPropertyChanged(nameof(RintText));
+        }
+
         private static bool TryParseDouble(string s, out double v)
         {
             s = s.Trim().Replace(',', '.');
@@ -233,12 +366,27 @@ namespace BatteryDiagnostics.ViewModels
             // log everything
             Application.Current.Dispatcher.Invoke(() => AppendRaw(line));
 
-            // OK/ERR -> status
+            // OK/ERR -> status.
+            // Important: Arduino can send lines like "OK;MODE=STOP".
+            // In that case we update Status, but still allow MODE=STOP to be parsed.
             if (line.StartsWith("OK", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith("ERR", StringComparison.OrdinalIgnoreCase))
             {
                 Application.Current.Dispatcher.Invoke(() => Status = line);
-                return;
+
+                if (!line.Contains(';'))
+                    return;
+
+                var semicolonIndex = line.IndexOf(';');
+
+                if (semicolonIndex >= 0 && semicolonIndex < line.Length - 1)
+                {
+                    line = line[(semicolonIndex + 1)..];
+                }
+                else
+                {
+                    return;
+                }
             }
 
             // old format: V=3.95
