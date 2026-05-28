@@ -250,7 +250,7 @@ namespace BatteryDiagnostics.ViewModels
                     }
                     catch
                     {
-                        // Ignore STOP errors during disconnect.
+                 
                     }
                 }
 
