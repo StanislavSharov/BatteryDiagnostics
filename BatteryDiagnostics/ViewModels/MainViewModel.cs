@@ -65,6 +65,65 @@ namespace BatteryDiagnostics.ViewModels
             private set { _status = value; OnPropertyChanged(); }
         }
 
+        private static string NullableToString(double? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(CultureInfo.InvariantCulture)
+                : "";
+        }
+
+        private static string NullableToString(int? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(CultureInfo.InvariantCulture)
+                : "";
+        }
+
+        private static string NullableToString(long? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(CultureInfo.InvariantCulture)
+                : "";
+        }
+
+        private static string FormatCsvNumber(double? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString("0.###", new CultureInfo("sk-SK"))
+                : "";
+        }
+
+        private static string FormatCsvNumber(int? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(new CultureInfo("sk-SK"))
+                : "";
+        }
+
+        private static string FormatCsvNumber(long? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(new CultureInfo("sk-SK"))
+                : "";
+        }
+
+        private static string EscapeCsvField(string? value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "";
+
+            var mustQuote =
+                value.Contains(';') ||
+                value.Contains('"') ||
+                value.Contains('\n') ||
+                value.Contains('\r');
+
+            if (!mustQuote)
+                return value;
+
+            return $"\"{value.Replace("\"", "\"\"")}\"";
+        }
+
         public RelayCommand ConnectCommand { get; }
         public RelayCommand DisconnectCommand { get; }
         public RelayCommand SendCommand { get; }
@@ -467,10 +526,13 @@ namespace BatteryDiagnostics.ViewModels
                     _rint = rint;
                     OnPropertyChanged(nameof(RintText));
                 }
-            }); 
+            });
 
             // Add to Results only if it is not LIVE (so it doesn't spam)
-            if (mode != null && !mode.Equals("LIVE", StringComparison.OrdinalIgnoreCase))
+            if (mode != null &&
+                (mode.Equals("STEP", StringComparison.OrdinalIgnoreCase) ||
+                mode.Equals("CAP", StringComparison.OrdinalIgnoreCase) ||
+                mode.Equals("CAP_END", StringComparison.OrdinalIgnoreCase)))
             {
                 Application.Current.Dispatcher.Invoke(() =>
                 {
@@ -500,26 +562,33 @@ namespace BatteryDiagnostics.ViewModels
             var dlg = new SaveFileDialog
             {
                 Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
-                FileName = $"battery_log_{DateTime.Now:yyyyMMdd_HHmmss}.csv"
+                FileName = $"battery_measurements_{DateTime.Now:yyyyMMdd_HHmmss}.csv"
             };
+
             if (dlg.ShowDialog() != true) return;
 
-            using var sw = new StreamWriter(dlg.FileName);
-            sw.WriteLine("HostTime,Mode,Tms,TargetmA,VoltageV,CurrentA,Pwm,RintOhm,ThresholdV,Raw");
+            using var sw = new StreamWriter(dlg.FileName, false, System.Text.Encoding.UTF8);
+
+            // Excel-friendly CSV for Slovak/Central European locale:
+            // semicolon as separator and comma as decimal separator.
+            sw.WriteLine("Time_s;Mode;Target_mA;Voltage_V;Current_A;PWM;Rint_ohm;Threshold_V;Raw");
 
             foreach (var r in Results)
             {
+                var timeSeconds = r.Tms.HasValue
+                    ? FormatCsvNumber(r.Tms.Value / 1000.0)
+                    : "";
+
                 sw.WriteLine(
-                    $"{r.HostTime:O}," +
-                    $"{r.Mode}," +
-                    $"{r.Tms?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.TargetmA?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.VoltageV?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.CurrentA?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.Pwm?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.RintOhm?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"{r.ThresholdV?.ToString(CultureInfo.InvariantCulture)}," +
-                    $"\"{r.Raw.Replace("\"", "\"\"")}\""
+                    $"{timeSeconds};" +
+                    $"{EscapeCsvField(r.Mode)};" +
+                    $"{FormatCsvNumber(r.TargetmA)};" +
+                    $"{FormatCsvNumber(r.VoltageV)};" +
+                    $"{FormatCsvNumber(r.CurrentA)};" +
+                    $"{FormatCsvNumber(r.Pwm)};" +
+                    $"{FormatCsvNumber(r.RintOhm)};" +
+                    $"{FormatCsvNumber(r.ThresholdV)};" +
+                    $"{EscapeCsvField(r.Raw)}"
                 );
             }
 
