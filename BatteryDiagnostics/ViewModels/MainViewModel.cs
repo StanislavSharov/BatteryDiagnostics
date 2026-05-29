@@ -9,6 +9,7 @@ using System.IO;
 using System.IO.Ports;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using System.Windows;
 
@@ -86,27 +87,6 @@ namespace BatteryDiagnostics.ViewModels
                 : "";
         }
 
-        private static string FormatCsvNumber(double? value)
-        {
-            return value.HasValue
-                ? value.Value.ToString("0.###", new CultureInfo("sk-SK"))
-                : "";
-        }
-
-        private static string FormatCsvNumber(int? value)
-        {
-            return value.HasValue
-                ? value.Value.ToString(new CultureInfo("sk-SK"))
-                : "";
-        }
-
-        private static string FormatCsvNumber(long? value)
-        {
-            return value.HasValue
-                ? value.Value.ToString(new CultureInfo("sk-SK"))
-                : "";
-        }
-
         private static string EscapeCsvField(string? value)
         {
             if (string.IsNullOrEmpty(value))
@@ -122,6 +102,29 @@ namespace BatteryDiagnostics.ViewModels
                 return value;
 
             return $"\"{value.Replace("\"", "\"\"")}\"";
+        }
+
+        private static readonly CultureInfo CsvCulture = new CultureInfo("sk-SK");
+
+        private static string FormatCsvNumber(double? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString("0.###", CsvCulture)
+                : "";
+        }
+
+        private static string FormatCsvNumber(int? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(CsvCulture)
+                : "";
+        }
+
+        private static string FormatCsvNumber(long? value)
+        {
+            return value.HasValue
+                ? value.Value.ToString(CsvCulture)
+                : "";
         }
 
         public RelayCommand ConnectCommand { get; }
@@ -565,30 +568,41 @@ namespace BatteryDiagnostics.ViewModels
                 FileName = $"battery_measurements_{DateTime.Now:yyyyMMdd_HHmmss}.csv"
             };
 
-            if (dlg.ShowDialog() != true) return;
+            if (dlg.ShowDialog() != true)
+                return;
 
-            using var sw = new StreamWriter(dlg.FileName, false, System.Text.Encoding.UTF8);
+            using var sw = new StreamWriter(dlg.FileName, false, Encoding.UTF8);
 
-            // Excel-friendly CSV for Slovak/Central European locale:
-            // semicolon as separator and comma as decimal separator.
-            sw.WriteLine("Time_s;Mode;Target_mA;Voltage_V;Current_A;PWM;Rint_ohm;Threshold_V;Raw");
+            // CSV určené pre Excel a tvorbu grafov.
+            // Každý riadok predstavuje jedno meranie.
+            // Každá veličina je v samostatnom stĺpci.
+            sw.WriteLine("Time_s;Mode;Target_mA;Voltage_V;Current_A;PWM;Threshold_V");
 
             foreach (var r in Results)
             {
+                if (string.IsNullOrWhiteSpace(r.Mode))
+                    continue;
+
+                // STOP nie je merací záznam, preto ho do CSV neukladáme.
+                if (r.Mode.Equals("STOP", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // LIVE sa väčšinou do Results ani neukladá, ale nech je to bezpečné.
+                if (r.Mode.Equals("LIVE", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 var timeSeconds = r.Tms.HasValue
                     ? FormatCsvNumber(r.Tms.Value / 1000.0)
                     : "";
 
                 sw.WriteLine(
                     $"{timeSeconds};" +
-                    $"{EscapeCsvField(r.Mode)};" +
+                    $"{r.Mode};" +
                     $"{FormatCsvNumber(r.TargetmA)};" +
                     $"{FormatCsvNumber(r.VoltageV)};" +
                     $"{FormatCsvNumber(r.CurrentA)};" +
                     $"{FormatCsvNumber(r.Pwm)};" +
-                    $"{FormatCsvNumber(r.RintOhm)};" +
-                    $"{FormatCsvNumber(r.ThresholdV)};" +
-                    $"{EscapeCsvField(r.Raw)}"
+                    $"{FormatCsvNumber(r.ThresholdV)}"
                 );
             }
 
