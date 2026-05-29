@@ -5,3 +5,7 @@ obj/
 *.suo
 packages/
 TestResults/
+release-package/
+*.zip
+bin/
+obj/
